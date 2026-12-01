@@ -375,18 +375,24 @@ func (m *Manager) statsLoop() {
 		}
 
 		cidr := cur.TunCIDR()
-		if cidr != "" {
+		iface := cur.InterfaceName()
+		// A static tunnel address is known before the connection is up, so the
+		// interface name is the reliable signal that the session is online.
+		if iface != "" {
 			m.mu.Lock()
 			wasOnline := m.online
 			m.online = true
 			m.mu.Unlock()
 			if !wasOnline {
-				utils.Infof("tunnel is online: %s", cidr)
-				m.setState(StateOnline, cidr)
+				detail := cidr
+				if detail == "" {
+					detail = iface
+				}
+				utils.Infof("tunnel is online: %s", detail)
+				m.setState(StateOnline, detail)
 			}
 		}
 
-		iface := cur.InterfaceName()
 		m.mu.Lock()
 		ifaceChanged := iface != "" && iface != m.lastIface
 		if ifaceChanged {

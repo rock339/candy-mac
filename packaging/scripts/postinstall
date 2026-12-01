@@ -1,0 +1,13 @@
+#!/bin/sh
+# pkg 安装后：修正权限并启动守护进程。
+set -e
+HELPER="/Library/PrivilegedHelperTools/com.rock339.candy.helper"
+PLIST="/Library/LaunchDaemons/com.rock339.candy.helper.plist"
+
+/bin/mkdir -p /Library/Logs/CandyMac
+/usr/sbin/chown root:wheel "$HELPER" "$PLIST"
+/bin/chmod 0755 "$HELPER"
+/bin/chmod 0644 "$PLIST"
+
+/bin/launchctl bootstrap system "$PLIST" >/dev/null 2>&1 || true
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/sh
+# pkg 安装前：停掉旧版本守护进程，避免文件被占用。
+set -e
+/bin/launchctl bootout system/com.rock339.candy.helper >/dev/null 2>&1 || true
+exit 0

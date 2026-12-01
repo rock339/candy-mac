@@ -1,0 +1,204 @@
+import SwiftUI
+
+struct ProfilesView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var draft: CandyProfile?
+    @State private var password: String = ""
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $model.selectedProfileID) {
+                ForEach(model.profiles) { profile in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(profile.name)
+                        Text(profile.displayAddress)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .tag(profile.id)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 220)
+            .toolbar {
+                Button {
+                    model.addProfile()
+                    loadDraft()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help("新增配置")
+
+                Button {
+                    guard let id = model.selectedProfileID else { return }
+                    model.deleteProfile(id)
+                    loadDraft()
+                } label: {
+                    Image(systemName: "minus")
+                }
+                .disabled(model.profiles.count <= 1)
+                .help("删除配置")
+            }
+        } detail: {
+            if let profile = draft {
+                editor(profile)
+            } else {
+                Text("选择或新建一个配置")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onAppear { loadDraft() }
+        .onChange(of: model.selectedProfileID) { _ in loadDraft() }
+    }
+
+    private func loadDraft() {
+        guard let profile = model.selectedProfile else {
+            draft = nil
+            password = ""
+            return
+        }
+        draft = profile
+        password = model.password(for: profile.id)
+    }
+
+    private func editor(_ profile: CandyProfile) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                SectionCard(title: "基本信息") {
+                    field("名称", binding(\.name))
+                    field("服务器地址", binding(\.host), placeholder: "wss://canets.org")
+                    field("用户名", binding(\.username))
+                    field("网络名（可选）", binding(\.network))
+                    Text("最终地址：\(profile.websocket)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
+                SectionCard(title: "认证") {
+                    SecureField("网络密码", text: $password)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                SectionCard(title: "网络参数") {
+                    field("静态隧道地址（可选）", binding(\.tun), placeholder: "192.168.202.10/24")
+                    HStack(spacing: 12) {
+                        numberField("MTU", bindingInt(\.mtu))
+                        numberField("WebSocket 连接数", bindingInt(\.connections))
+                    }
+                    field("STUN 地址（可选）", binding(\.stun), placeholder: "stun://stun.example.com")
+                    HStack(spacing: 12) {
+                        numberField("发现间隔（秒）", bindingInt(\.discovery))
+                        numberField("中继开销", bindingInt(\.routeCost))
+                    }
+                }
+
+                SectionCard(title: "安全") {
+                    Toggle("跳过证书校验（仅调试）", isOn: bindingBool(\.insecure))
+                    Text("自定义 CA（PEM，可选）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextEditor(text: binding(\.caPEM))
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 90)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(.quaternary)
+                        )
+                }
+
+                SectionCard(title: "高级") {
+                    Toggle("输出调试日志", isOn: bindingBool(\.debug))
+                }
+
+                if let warning = validationWarning(profile) {
+                    Text(warning)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
+
+                HStack {
+                    Button("保存配置") { save(profile) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(validationWarning(profile) != nil)
+                    Button("还原") { loadDraft() }
+                        .disabled(draft == model.selectedProfile && password == model.password(for: profile.id))
+                    Spacer()
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func validationWarning(_ profile: CandyProfile) -> String? {
+        let host = profile.host.trimmingCharacters(in: .whitespaces)
+        if !host.hasPrefix("ws://") && !host.hasPrefix("wss://") {
+            return "服务器地址必须以 ws:// 或 wss:// 开头"
+        }
+        if profile.username.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "用户名不能为空"
+        }
+        if !profile.tun.isEmpty {
+            let parts = profile.tun.split(separator: "/")
+            if parts.count != 2 || Int(parts[1]) == nil {
+                return "静态隧道地址格式应为 192.168.202.10/24"
+            }
+        }
+        if profile.mtu < 576 || profile.mtu > 9000 {
+            return "MTU 应在 576 到 9000 之间"
+        }
+        if profile.connections < 1 || profile.connections > 8 {
+            return "WebSocket 连接数应在 1 到 8 之间"
+        }
+        return nil
+    }
+
+    private func save(_ profile: CandyProfile) {
+        model.updateProfile(profile)
+        model.setPassword(password, for: profile.id)
+    }
+
+    private func field(_ title: String, _ text: Binding<String>, placeholder: String = "") -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 130, alignment: .leading)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func numberField(_ title: String, _ value: Binding<Int>) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 130, alignment: .leading)
+            TextField("", value: value, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 90)
+            Spacer()
+        }
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<CandyProfile, String>) -> Binding<String> {
+        Binding(
+            get: { draft?[keyPath: keyPath] ?? "" },
+            set: { draft?[keyPath: keyPath] = $0 }
+        )
+    }
+
+    private func bindingInt(_ keyPath: WritableKeyPath<CandyProfile, Int>) -> Binding<Int> {
+        Binding(
+            get: { draft?[keyPath: keyPath] ?? 0 },
+            set: { draft?[keyPath: keyPath] = $0 }
+        )
+    }
+
+    private func bindingBool(_ keyPath: WritableKeyPath<CandyProfile, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { draft?[keyPath: keyPath] ?? false },
+            set: { draft?[keyPath: keyPath] = $0 }
+        )
+    }
+}
