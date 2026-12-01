@@ -21,6 +21,9 @@ final class AppModel: ObservableObject {
     private var retryTimer: Timer?
     private var didAutoConnect = false
 
+    /// 退出应用时由 AppDelegate 取用，保证先断开隧道。
+    static weak var current: AppModel?
+
     init() {
         autoConnectOnLaunch = UserDefaults.standard.object(forKey: "autoConnectOnLaunch") as? Bool ?? true
         profiles = ProfileStore.load()
@@ -29,6 +32,7 @@ final class AppModel: ObservableObject {
         }
         selectedProfileID = profiles.first?.id
         refreshLoginItem()
+        AppModel.current = self
 
         client.onEvent = { [weak self] name, data in
             self?.handleEvent(name: name, data: data)
@@ -187,6 +191,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 应用退出前的尽力而为断开：只发命令，不等响应，避免阻塞主线程。
+    func shutdownForTermination() {
+        guard helperOnline, status.state != "idle" else { return }
+        client.sendAndForget(method: "disconnect")
+    }
+
     private func autoConnectIfNeeded() {
         guard autoConnectOnLaunch, !didAutoConnect, helperOnline else { return }
         didAutoConnect = true
@@ -247,6 +257,20 @@ final class AppModel: ObservableObject {
             showInstallSheet = false
             errorMessage = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.connectHelper()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func restartHelper() {
+        busy = true
+        defer { busy = false }
+        do {
+            try HelperInstaller.restart()
+            errorMessage = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 self?.connectHelper()
             }
         } catch {

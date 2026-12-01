@@ -31,21 +31,48 @@ struct MenuBarView: View {
                 .disabled(model.busy || !model.helperOnline)
                 .keyboardShortcut(.defaultAction)
 
-                Button("主窗口") {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
-
                 Spacer()
 
-                Button("退出") {
-                    NSApplication.shared.terminate(nil)
+                Button {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Image(systemName: "macwindow")
                 }
+                .help("主窗口")
+
+                settingsButton
+
+                Button {
+                    model.shutdownForTermination()
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Image(systemName: "power")
+                }
+                .help("退出")
             }
             .buttonStyle(.bordered)
         }
         .padding(14)
         .frame(width: 300)
+    }
+
+    @ViewBuilder
+    private var settingsButton: some View {
+        if #available(macOS 14.0, *) {
+            SettingsLink {
+                Image(systemName: "gearshape")
+            }
+            .help("设置")
+        } else {
+            Button {
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .help("设置")
+        }
     }
 
     private var primaryTitle: String {
@@ -98,14 +125,20 @@ struct MenuBarView: View {
             Text("辅助程序未运行")
                 .font(.callout.weight(.medium))
             Text(model.helperInstalled
-                 ? "辅助程序已安装但未启动，请重新安装或重启服务。"
+                 ? "辅助程序已安装但没有响应，可先尝试重启服务。"
                  : "首次使用需要安装一次辅助程序，用于创建 utun 与配置路由。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button(model.helperInstalled ? "重新安装辅助程序" : "安装辅助程序") {
-                model.installHelper()
+            HStack {
+                if model.helperInstalled {
+                    Button("重启辅助程序") { model.restartHelper() }
+                        .disabled(model.busy)
+                }
+                Button(model.helperInstalled ? "重新安装" : "安装辅助程序") {
+                    model.installHelper()
+                }
+                .disabled(model.busy)
             }
-            .disabled(model.busy)
         }
     }
 }

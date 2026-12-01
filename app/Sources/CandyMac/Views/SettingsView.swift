@@ -34,6 +34,8 @@ struct SettingsView: View {
                 HStack {
                     Button("安装 / 重新安装") { model.installHelper() }
                         .disabled(model.busy)
+                    Button("重启服务") { model.restartHelper() }
+                        .disabled(model.busy || !model.helperInstalled)
                     Button("卸载辅助程序") { confirmUninstall = true }
                         .disabled(model.busy)
                 }

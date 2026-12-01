@@ -40,6 +40,9 @@ type Manager struct {
 	// stopped tells the supervisor loop to exit instead of reconnecting.
 	stopped     bool
 	sessionDone chan struct{}
+	// generation invalidates the previous supervisor if a new session starts
+	// before the old goroutine has fully unwound.
+	generation int64
 
 	startedAt time.Time
 	stateDir  string
@@ -133,12 +136,14 @@ func (m *Manager) Connect(p Profile) error {
 	m.localIP = ""
 	m.state = StateConnecting
 	m.detail = p.WebSocket
+	m.generation++
+	gen := m.generation
 	m.sessionDone = make(chan struct{})
 	m.mu.Unlock()
 
 	utils.Infof("connecting to %s", p.WebSocket)
 	m.emitState()
-	go m.supervisor()
+	go m.supervisor(gen)
 	return nil
 }
 
@@ -152,6 +157,7 @@ func (m *Manager) Disconnect() {
 	m.stopped = true
 	done := m.sessionDone
 	inst := m.cur
+	gen := m.generation
 	m.state = StateStopping
 	m.detail = "正在断开"
 	m.mu.Unlock()
@@ -167,7 +173,8 @@ func (m *Manager) Disconnect() {
 			utils.Warnf("disconnect timed out, forcing idle state")
 		}
 	}
-	m.setState(StateIdle, "")
+	// A newer session owns the state if one was somehow started meanwhile.
+	m.setStateGen(gen, StateIdle, "")
 }
 
 // Stop is used on shutdown: it disconnects without emitting a final idle event.
@@ -226,8 +233,21 @@ func (m *Manager) emitState() {
 	m.emit(Event{Event: "state", Data: m.Status()})
 }
 
-func (m *Manager) setState(state, detail string) {
+// aliveGen reports whether the supervisor for gen still owns the session.
+func (m *Manager) aliveGen(gen int64) bool {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.generation == gen && !m.stopped
+}
+
+// setStateGen only applies a state change if gen is still current, so a slow
+// supervisor from a previous session cannot overwrite the new one.
+func (m *Manager) setStateGen(gen int64, state, detail string) {
+	m.mu.Lock()
+	if m.generation != gen {
+		m.mu.Unlock()
+		return
+	}
 	if m.state == state && m.detail == detail {
 		m.mu.Unlock()
 		return
@@ -238,26 +258,34 @@ func (m *Manager) setState(state, detail string) {
 	m.emitState()
 }
 
-func (m *Manager) supervisor() {
-	defer close(m.sessionDone)
+func (m *Manager) supervisor(gen int64) {
+	m.mu.Lock()
+	done := m.sessionDone
+	m.mu.Unlock()
+	defer close(done)
+
 	delay := time.Second
 	for {
-		m.mu.Lock()
-		if m.stopped {
-			m.mu.Unlock()
+		if !m.aliveGen(gen) {
 			break
 		}
+		m.mu.Lock()
 		cfg, err := m.buildConfig()
 		m.mu.Unlock()
 		if err != nil {
 			utils.Errorf("invalid profile: %v", err)
-			m.setState(StateIdle, err.Error())
+			m.setStateGen(gen, StateIdle, err.Error())
 			return
 		}
 
 		started := time.Now()
 		instance := client.New(cfg)
 		m.mu.Lock()
+		if m.generation != gen {
+			m.mu.Unlock()
+			instance.Shutdown()
+			break
+		}
 		m.cur = instance
 		m.online = false
 		m.lastIface = ""
@@ -265,21 +293,22 @@ func (m *Manager) supervisor() {
 		m.mu.Unlock()
 
 		utils.Infof("candy client starting (tun=%s, mtu=%d)", cfg.Tun, cfg.MTU)
-		m.setState(StateConnecting, cfg.WebSocket)
+		m.setStateGen(gen, StateConnecting, cfg.WebSocket)
 		instance.Run()
 
 		m.mu.Lock()
 		if m.cur == instance {
 			m.cur = nil
 		}
+		stale := m.generation != gen
 		stopped := m.stopped
 		m.online = false
 		m.mu.Unlock()
 
-		if stopped {
+		if stale || stopped {
 			break
 		}
-		m.setState(StateReconnecting, "连接已断开，正在重试")
+		m.setStateGen(gen, StateReconnecting, "连接已断开，正在重试")
 
 		stable := time.Since(started) >= 30*time.Second
 		if stable {
@@ -287,7 +316,7 @@ func (m *Manager) supervisor() {
 		}
 		sleep := delay * time.Duration(80+utils.RandomInt(0, 40)) / 100
 		utils.Debugf("reconnect in %s", sleep)
-		if !m.sleepWithStop(sleep) {
+		if !m.sleepWithStop(sleep, gen) {
 			break
 		}
 		if !stable {
@@ -297,10 +326,13 @@ func (m *Manager) supervisor() {
 			}
 		}
 	}
+	// Only the current generation is allowed to reset the visible state.
 	m.mu.Lock()
-	m.cur = nil
+	current := m.generation == gen
 	m.mu.Unlock()
-	m.setState(StateIdle, "")
+	if current {
+		m.setStateGen(gen, StateIdle, "")
+	}
 }
 
 // buildConfig must be called with m.mu held.
@@ -340,13 +372,10 @@ func (m *Manager) buildConfig() (config.Config, error) {
 	return cfg, nil
 }
 
-func (m *Manager) sleepWithStop(delay time.Duration) bool {
+func (m *Manager) sleepWithStop(delay time.Duration, gen int64) bool {
 	deadline := time.Now().Add(delay)
 	for {
-		m.mu.Lock()
-		stopped := m.stopped
-		m.mu.Unlock()
-		if stopped {
+		if !m.aliveGen(gen) {
 			return false
 		}
 		remaining := time.Until(deadline)
@@ -369,6 +398,7 @@ func (m *Manager) statsLoop() {
 		tick++
 		m.mu.Lock()
 		cur := m.cur
+		gen := m.generation
 		m.mu.Unlock()
 		if cur == nil {
 			continue
@@ -378,19 +408,21 @@ func (m *Manager) statsLoop() {
 		iface := cur.InterfaceName()
 		// A static tunnel address is known before the connection is up, so the
 		// interface name is the reliable signal that the session is online.
-		if iface != "" {
-			m.mu.Lock()
-			wasOnline := m.online
+		// Do not flip back to online after the user asked to disconnect.
+		m.mu.Lock()
+		wasOnline := m.online
+		eligible := iface != "" && !m.stopped && m.state != StateStopping && m.state != StateIdle
+		if eligible {
 			m.online = true
-			m.mu.Unlock()
-			if !wasOnline {
-				detail := cidr
-				if detail == "" {
-					detail = iface
-				}
-				utils.Infof("tunnel is online: %s", detail)
-				m.setState(StateOnline, detail)
+		}
+		m.mu.Unlock()
+		if eligible && !wasOnline {
+			detail := cidr
+			if detail == "" {
+				detail = iface
 			}
+			utils.Infof("tunnel is online: %s", detail)
+			m.setStateGen(gen, StateOnline, detail)
 		}
 
 		m.mu.Lock()
@@ -454,18 +486,21 @@ func (m *Manager) checkLocalAddress(cur *client.Client) {
 	cur.Shutdown()
 }
 
-// detectLocalIPv4 returns the first non-loopback, non-tunnel IPv4 address.
+// detectLocalIPv4 returns the physical LAN address used to notice network
+// changes. Virtual and tunnel interfaces are skipped so a bridge or VPN address
+// cannot trigger a reconnect loop.
 func detectLocalIPv4() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
 	}
+	fallback := ""
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		name := iface.Name
-		if strings.HasPrefix(name, "utun") || strings.HasPrefix(name, "lo") {
+		name := strings.ToLower(iface.Name)
+		if !isPhysicalInterface(name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -477,8 +512,27 @@ func detectLocalIPv4() string {
 			if !ok || ipNet.IP.To4() == nil {
 				continue
 			}
-			return ipNet.IP.String()
+			ip := ipNet.IP.String()
+			if strings.HasPrefix(name, "en") {
+				return ip
+			}
+			if fallback == "" {
+				fallback = ip
+			}
 		}
 	}
-	return ""
+	return fallback
+}
+
+func isPhysicalInterface(name string) bool {
+	prefixes := []string{
+		"utun", "lo", "gif", "stf", "awdl", "llw", "anpi",
+		"bridge", "ap", "ppp", "ipsec", "tun", "tap", "vmnet", "vmenet",
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	return true
 }

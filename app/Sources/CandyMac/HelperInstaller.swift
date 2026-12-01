@@ -43,9 +43,15 @@ enum HelperInstaller {
             "/usr/bin/install -m 0755 -o root -g wheel \(quote(helper.path)) \(quote(helperPath))",
             "/usr/bin/install -m 0644 -o root -g wheel \(quote(plist.path)) \(quote(plistPath))",
             "/bin/launchctl bootout system/\(label) >/dev/null 2>&1 || true",
+            "/bin/sleep 0.3",
             "/bin/launchctl bootstrap system \(quote(plistPath))"
         ].joined(separator: " ; ")
         try runAdmin(script)
+    }
+
+    /// 辅助程序已安装但未响应时，让 launchd 重新拉起。
+    static func restart() throws {
+        try runAdmin("/bin/launchctl kickstart -k system/\(label)")
     }
 
     /// 守护进程未运行时，用管理员权限直接清理安装文件。

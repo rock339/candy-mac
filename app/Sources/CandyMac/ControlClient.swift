@@ -134,6 +134,19 @@ final class ControlClient {
         }
     }
 
+    /// 发送一个不需要响应的命令，用于应用退出前同步停止隧道。
+    func sendAndForget(method: String) {
+        ioQueue.sync {
+            guard fd >= 0, isConnected else { return }
+            let id = nextID
+            nextID += 1
+            let payload: [String: Any] = ["id": id, "method": method]
+            guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            data.append(0x0A)
+            _ = write(data)
+        }
+    }
+
     private func write(_ data: Data) -> Bool {
         var offset = 0
         while offset < data.count {

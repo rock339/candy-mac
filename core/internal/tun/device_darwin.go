@@ -156,6 +156,27 @@ func configureDevice(name string, ip, mask core.IP4, mtu int) error {
 	if out, err := exec.Command("/sbin/ifconfig", args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("ifconfig %s failed: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
+
+	// utun is a point-to-point interface, so the address alone does not create
+	// a route for the tunnel subnet. Add it explicitly; without it packets to
+	// peers in the same virtual subnet never reach the interface.
+	prefix := mask.Prefix()
+	if prefix > 0 && prefix < 32 {
+		network := ip.And(mask)
+		if routeArgs := []string{
+			"-n", "add", "-net", network.String(),
+			"-netmask", net.IP(mask[:]).String(),
+			"-interface", name,
+		}; network != (core.IP4{}) {
+			out, err := exec.Command("/sbin/route", routeArgs...).CombinedOutput()
+			if err != nil {
+				text := strings.TrimSpace(string(out))
+				if !strings.Contains(text, "exists") {
+					return fmt.Errorf("route add %s/%d failed: %v: %s", network.String(), prefix, err, text)
+				}
+			}
+		}
+	}
 	return nil
 }
 
