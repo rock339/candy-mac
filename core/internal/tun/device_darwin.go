@@ -13,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/rock339/candy-go/internal/core"
 	"github.com/rock339/candy-go/internal/utils"
@@ -24,10 +26,18 @@ import (
 const (
 	sysprotoControl = 2
 	utunOptIfname   = 2
-	utunControl     = "com.apple.net.utlsocket"
 	// utun prepends every packet with a 4 byte address family header.
 	utunHeaderLen = 4
 )
+
+// utunControlNames differ between macOS releases and environments.
+// com.apple.net.utun_control is the classic kernel control; utlsocket is used
+// by some newer builds. Probe in order and use the first registered one.
+var utunControlNames = []string{
+	"com.apple.net.utun_control",
+	"com.apple.net.utlsocket",
+	"com.apple.net.utun",
+}
 
 var errNoUtunSocket = errors.New("utun control socket is unavailable")
 
@@ -48,17 +58,33 @@ func createDevice(name string, mtu int) (device, error) {
 	}
 
 	ctl := unix.CtlInfo{}
-	copy(ctl.Name[:], utunControl)
-	if err := unix.IoctlCtlInfo(fd, &ctl); err != nil {
-		_ = unix.Close(fd)
-		return nil, fmt.Errorf("resolve %s: %w", utunControl, err)
+	var lastErr error
+	resolved := false
+	for _, controlName := range utunControlNames {
+		candidate := unix.CtlInfo{}
+		copy(candidate.Name[:], controlName)
+		if err := unix.IoctlCtlInfo(fd, &candidate); err != nil {
+			lastErr = err
+			continue
+		}
+		ctl = candidate
+		resolved = true
+		utils.Debugf("utun control %s id=%d", controlName, candidate.Id)
+		break
 	}
-	if err := unix.Bind(fd, &unix.SockaddrCtl{ID: ctl.Id, Unit: 0}); err != nil {
+	if !resolved {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("bind utun: %w", err)
+		return nil, fmt.Errorf("resolve utun control: %w", lastErr)
+	}
+	// PF_SYSTEM clients attach to the kernel control with connect(); bind() is
+	// the server-side registration API and silently leaves the socket detached
+	// (getsockopt then fails with EINVAL).
+	if err := unix.Connect(fd, &unix.SockaddrCtl{ID: ctl.Id, Unit: 0}); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("connect utun: %w", err)
 	}
 
-	actual, err := unix.GetsockoptString(fd, sysprotoControl, utunOptIfname)
+	actual, err := utunInterfaceName(fd)
 	if err != nil || actual == "" {
 		_ = unix.Close(fd)
 		if err == nil {
@@ -76,6 +102,35 @@ func createDevice(name string, mtu int) (device, error) {
 }
 
 func (d *darwinDevice) Name() string { return d.name }
+
+// utunInterfaceName reads UTUN_OPT_IFNAME with a fixed 16 byte buffer.
+// GetsockoptString uses a variable length buffer, which the utun kernel
+// control rejects with EINVAL on macOS.
+func utunInterfaceName(fd int) (string, error) {
+	var buffer [16]byte
+	length := uint32(len(buffer))
+	_, _, errno := syscall.Syscall6(
+		syscall.SYS_GETSOCKOPT,
+		uintptr(fd),
+		uintptr(sysprotoControl),
+		uintptr(utunOptIfname),
+		uintptr(unsafe.Pointer(&buffer[0])),
+		uintptr(unsafe.Pointer(&length)),
+		0,
+	)
+	if errno != 0 {
+		return "", errno
+	}
+	size := int(length)
+	if size > len(buffer) {
+		size = len(buffer)
+	}
+	name := strings.TrimRight(string(buffer[:size]), "\x00")
+	if name == "" {
+		return "", errNoUtunSocket
+	}
+	return name, nil
+}
 
 func (d *darwinDevice) ReadPacket(buffer []byte) (int, error) {
 	fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
