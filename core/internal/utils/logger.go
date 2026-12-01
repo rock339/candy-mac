@@ -27,7 +27,16 @@ var (
 	logLevel               = LevelInfo
 	logTimestamp           = true
 	logCloser    io.Closer
+	logSink      func(level, line string)
 )
+
+// SetLogSink installs a callback that receives every emitted log line. The
+// daemon uses it to stream logs to the UI. The callback must not log itself.
+func SetLogSink(fn func(level, line string)) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	logSink = fn
+}
 
 // SetLogLevel sets the minimum severity that will be emitted.
 func SetLogLevel(level Level) {
@@ -86,8 +95,8 @@ func levelName(level Level) string {
 
 func logf(level Level, format string, args ...any) {
 	logMu.Lock()
-	defer logMu.Unlock()
 	if level < logLevel {
+		logMu.Unlock()
 		return
 	}
 	line := ""
@@ -96,6 +105,13 @@ func logf(level Level, format string, args ...any) {
 	}
 	line += fmt.Sprintf("[%s] %s\n", levelName(level), fmt.Sprintf(format, args...))
 	_, _ = io.WriteString(logOut, line)
+	sink := logSink
+	logMu.Unlock()
+
+	// Call outside the lock so a slow subscriber cannot block logging.
+	if sink != nil {
+		sink(levelName(level), line[:len(line)-1])
+	}
 }
 
 // Debugf logs at debug level.

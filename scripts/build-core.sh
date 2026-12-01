@@ -26,9 +26,10 @@ build() {
 for arch in arm64 amd64; do
   build "$arch" candy-mac-core
   build "$arch" candyd
+  build "$arch" candyd-ctl
 done
 
-for target in candy-mac-core candyd; do
+for target in candy-mac-core candyd candyd-ctl; do
   lipo -create -output "$OUT/$target" "$OUT/arm64/$target" "$OUT/amd64/$target"
   echo "生成 $OUT/$target"
 done

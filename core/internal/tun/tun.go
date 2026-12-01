@@ -7,6 +7,7 @@ package tun
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/rock339/candy-go/internal/core"
 	"github.com/rock339/candy-go/internal/utils"
@@ -44,6 +45,9 @@ type Tun struct {
 	host      core.Host
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+
+	rxBytes atomic.Uint64
+	txBytes atomic.Uint64
 }
 
 // New creates a TUN module for the given interface name suffix, MTU and strict
@@ -94,6 +98,30 @@ func (t *Tun) GetMask() core.IP4 {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.mask
+}
+
+// Traffic returns cumulative bytes read from and written to the interface.
+// rx counts packets leaving the host into the tunnel, tx counts packets
+// arriving from the tunnel.
+func (t *Tun) Traffic() (rx uint64, tx uint64) {
+	return t.rxBytes.Load(), t.txBytes.Load()
+}
+
+// Routes returns a copy of the routes pushed by the server.
+func (t *Tun) Routes() []core.SysRouteEntry {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]core.SysRouteEntry, len(t.routes))
+	copy(out, t.routes)
+	return out
+}
+
+// InterfaceName returns the kernel interface name, or an empty string before
+// the server assigns an address.
+func (t *Tun) InterfaceName() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.devName
 }
 
 func (t *Tun) msgLoop() {
@@ -221,6 +249,7 @@ func (t *Tun) handleTunDevice(packet []byte) {
 	if len(packet) < core.IPv4HeaderLen || !core.IsIPv4(packet) {
 		return
 	}
+	t.rxBytes.Add(uint64(len(packet)))
 	ip := t.GetIP()
 	dst, _ := core.PacketDst(packet)
 
@@ -284,6 +313,7 @@ func (t *Tun) writePacket(packet []byte) {
 	if dev == nil {
 		return
 	}
+	t.txBytes.Add(uint64(len(packet)))
 	if err := dev.WritePacket(packet); err != nil {
 		utils.Debugf("tun write failed: %v", err)
 	}
