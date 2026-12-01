@@ -12,6 +12,7 @@ final class AppModel: ObservableObject {
     @Published var selectedProfileID: UUID?
     @Published var logs: [LogEntry] = []
     @Published var routes: [DaemonRoute] = []
+    @Published var peers: [DaemonPeer] = []
     @Published var errorMessage: String?
     @Published var busy = false
     @Published var showInstallSheet = false
@@ -19,14 +20,21 @@ final class AppModel: ObservableObject {
     @Published var launchAtLogin = false
 
     private let client = ControlClient()
+    private let decoder = JSONDecoder()
     private var retryTimer: Timer?
     private var didAutoConnect = false
+    private var statusPollCounter = 0
+    private var peerPollCounter = 0
+    private var pendingLogs: [LogEntry] = []
+    private var logFlushScheduled = false
 
     /// 退出应用时由 AppDelegate 取用，保证先断开隧道。
     static weak var current: AppModel?
 
     init() {
-        autoConnectOnLaunch = UserDefaults.standard.object(forKey: "autoConnectOnLaunch") as? Bool ?? true
+        let suppressAutoConnect = ProcessInfo.processInfo.environment["CANDY_NO_AUTOCONNECT"] == "1"
+        autoConnectOnLaunch = !suppressAutoConnect
+            && (UserDefaults.standard.object(forKey: "autoConnectOnLaunch") as? Bool ?? true)
         profiles = ProfileStore.load()
         if profiles.isEmpty {
             profiles = [CandyProfile()]
@@ -50,6 +58,8 @@ final class AppModel: ObservableObject {
             self.helperOnline = false
             self.helperRunning = false
             self.status = .idle
+            self.routes = []
+            self.peers = []
         }
         startRetryLoop()
     }
@@ -75,12 +85,26 @@ final class AppModel: ObservableObject {
 
     private func tick() {
         helperInstalled = HelperInstaller.isInstalled
-        if helperOnline {
-            helperRunning = true
-            refreshStatus()
-        } else {
+        guard helperOnline else {
             helperRunning = HelperInstaller.isRunning()
             connectHelper()
+            return
+        }
+        helperRunning = true
+
+        // 状态、对端和日志都由守护进程主动推送，这里只做低频兜底，
+        // 避免每秒重复请求把主线程和 socket 都占满。
+        statusPollCounter += 1
+        if statusPollCounter >= 5 {
+            statusPollCounter = 0
+            refreshStatus()
+        }
+        if status.isActive {
+            peerPollCounter += 1
+            if peerPollCounter >= 2 {
+                peerPollCounter = 0
+                refreshPeers()
+            }
         }
     }
 
@@ -93,6 +117,7 @@ final class AppModel: ObservableObject {
             errorMessage = nil
             refreshStatus()
             subscribeLogs()
+            refreshPeers()
             autoConnectIfNeeded()
         } catch {
             helperOnline = false
@@ -102,13 +127,23 @@ final class AppModel: ObservableObject {
     private func refreshStatus() {
         client.request(method: "status") { [weak self] result in
             Task { @MainActor in
-                guard let self else { return }
-                if case .success(let data) = result,
-                   let value = try? JSONDecoder().decode(DaemonStatus.self, from: data) {
-                    self.status = value
-                    self.routes = value.routes
-                }
+                guard let self, case .success(let data) = result,
+                      let value = try? self.decoder.decode(DaemonStatus.self, from: data) else { return }
+                self.apply(status: value)
             }
+        }
+    }
+
+    /// 只在内容变化时写入，避免重复推送触发无意义的视图失效。
+    private func apply(status value: DaemonStatus) {
+        if status != value {
+            status = value
+        }
+        if routes != value.routes {
+            routes = value.routes
+        }
+        if value.state == "idle" && !peers.isEmpty {
+            peers = []
         }
     }
 
@@ -116,22 +151,35 @@ final class AppModel: ObservableObject {
         client.request(method: "logs.subscribe") { [weak self] result in
             Task { @MainActor in
                 guard let self, case .success(let data) = result,
-                      let decoded = try? JSONDecoder().decode(LogsResult.self, from: data) else { return }
+                      let decoded = try? self.decoder.decode(LogsResult.self, from: data) else { return }
                 self.logs = decoded.entries
+                self.pendingLogs.removeAll()
+            }
+        }
+    }
+
+    /// 拉取对端列表，供“设备”页展示。
+    func refreshPeers() {
+        guard helperOnline else { return }
+        client.request(method: "peers") { [weak self] result in
+            Task { @MainActor in
+                guard let self, case .success(let data) = result,
+                      let value = try? self.decoder.decode(PeersResult.self, from: data) else { return }
+                if self.peers != value.entries {
+                    self.peers = value.entries
+                }
             }
         }
     }
 
     private func handleEvent(name: String, data: Data) {
-        let decoder = JSONDecoder()
         switch name {
         case "state", "stats":
             if let value = try? decoder.decode(DaemonStatus.self, from: data) {
-                status = value
-                routes = value.routes
+                apply(status: value)
             }
         case "routes":
-            if let value = try? decoder.decode([DaemonRoute].self, from: data) {
+            if let value = try? decoder.decode([DaemonRoute].self, from: data), routes != value {
                 routes = value
             }
         case "log":
@@ -146,7 +194,26 @@ final class AppModel: ObservableObject {
     }
 
     private func appendLog(_ entry: LogEntry) {
-        logs.append(entry)
+        pendingLogs.append(entry)
+        if pendingLogs.count > 400 {
+            pendingLogs.removeFirst(pendingLogs.count - 400)
+        }
+        guard !logFlushScheduled else { return }
+        logFlushScheduled = true
+        // 高频日志先缓冲，再合并成一次写入，避免列表反复重建。
+        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.flushLogs()
+            }
+        }
+    }
+
+    private func flushLogs() {
+        logFlushScheduled = false
+        guard !pendingLogs.isEmpty else { return }
+        let incoming = pendingLogs
+        pendingLogs.removeAll(keepingCapacity: true)
+        logs.append(contentsOf: incoming)
         if logs.count > 1000 {
             logs.removeFirst(logs.count - 1000)
         }
@@ -169,14 +236,27 @@ final class AppModel: ObservableObject {
             return
         }
         rememberSelection()
-        let password = Keychain.password(for: profile.id)
-        guard let params = try? JSONEncoder().encode(
-            ConnectParams(profile: DaemonProfile(profile: profile, password: password))
-        ) else {
-            errorMessage = "配置编码失败"
-            return
-        }
         busy = true
+        // 钥匙串读取可能弹出授权框，放到后台线程，避免阻塞界面首帧。
+        let snapshot = profile
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let password = Keychain.password(for: snapshot.id)
+            guard let params = try? JSONEncoder().encode(
+                ConnectParams(profile: DaemonProfile(profile: snapshot, password: password))
+            ) else {
+                DispatchQueue.main.async {
+                    self?.busy = false
+                    self?.errorMessage = "配置编码失败"
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self?.sendConnect(params)
+            }
+        }
+    }
+
+    private func sendConnect(_ params: Data) {
         client.request(method: "connect", params: params) { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
@@ -213,8 +293,10 @@ final class AppModel: ObservableObject {
     private func autoConnectIfNeeded() {
         guard autoConnectOnLaunch, !didAutoConnect, helperOnline else { return }
         didAutoConnect = true
-        if status.state == "idle" {
-            connect()
+        guard status.state == "idle" else { return }
+        // 等界面完成首帧后再连接，钥匙串授权框不会挡住启动。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.connect()
         }
     }
 
@@ -242,12 +324,14 @@ final class AppModel: ObservableObject {
     func deleteProfile(_ id: UUID) {
         guard profiles.count > 1 else { return }
         profiles.removeAll { $0.id == id }
-        Keychain.delete(for: id)
         if selectedProfileID == id {
             selectedProfileID = profiles.first?.id
         }
         rememberSelection()
         saveProfiles()
+        DispatchQueue.global(qos: .utility).async {
+            Keychain.delete(for: id)
+        }
     }
 
     private func rememberSelection() {
@@ -258,12 +342,17 @@ final class AppModel: ObservableObject {
         ProfileStore.save(profiles)
     }
 
-    func password(for id: UUID) -> String {
-        Keychain.password(for: id)
+    func loadPassword(for id: UUID, completion: @escaping (String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let value = Keychain.password(for: id)
+            DispatchQueue.main.async { completion(value) }
+        }
     }
 
     func setPassword(_ value: String, for id: UUID) {
-        Keychain.setPassword(value, for: id)
+        DispatchQueue.global(qos: .utility).async {
+            Keychain.setPassword(value, for: id)
+        }
     }
 
     // MARK: - 辅助程序安装
@@ -343,7 +432,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func clearLogs() { logs.removeAll() }
+    func clearLogs() {
+        pendingLogs.removeAll()
+        logs.removeAll()
+    }
+
+    func copy(_ text: String) {
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
 
     func openLogFolder() {
         let url = URL(fileURLWithPath: "/Library/Logs/CandyMac")

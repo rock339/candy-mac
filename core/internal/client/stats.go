@@ -2,7 +2,10 @@
 
 package client
 
-import "github.com/rock339/candy-go/internal/core"
+import (
+	"github.com/rock339/candy-go/internal/core"
+	"github.com/rock339/candy-go/internal/peer"
+)
 
 // Stats reports peer counts and whether a relay data connection is active.
 func (c *Client) Stats() (peers, connected int32, relay bool) {
@@ -10,6 +13,9 @@ func (c *Client) Stats() (peers, connected int32, relay bool) {
 	relay = c.ws.RelayActive()
 	return peers, connected, relay
 }
+
+// Peers returns the current peer table for the devices page.
+func (c *Client) Peers() []peer.PeerInfo { return c.peer.Peers() }
 
 // Traffic returns cumulative tunnel bytes: rx leaves the host, tx arrives.
 func (c *Client) Traffic() (rx, tx uint64) { return c.tun.Traffic() }

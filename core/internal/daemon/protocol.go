@@ -90,6 +90,21 @@ type LogsResult struct {
 	Entries []LogEntry `json:"entries"`
 }
 
+// PeerInfo is one remote peer reported by the client.
+type PeerInfo struct {
+	Address           string `json:"address"`
+	State             string `json:"state"`
+	Connected         bool   `json:"connected"`
+	RTTMillis         int32  `json:"rtt_ms"`
+	Endpoint          string `json:"endpoint"`
+	LastActiveSeconds int64  `json:"last_active_seconds"`
+}
+
+// PeersResult is returned by the peers command.
+type PeersResult struct {
+	Entries []PeerInfo `json:"entries"`
+}
+
 // DiagnoseResult bundles everything needed to file a bug report.
 type DiagnoseResult struct {
 	Status     Status     `json:"status"`

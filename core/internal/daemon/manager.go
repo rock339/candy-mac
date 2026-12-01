@@ -240,6 +240,29 @@ func (m *Manager) Diagnose() DiagnoseResult {
 	}
 }
 
+// Peers returns the peer table of the active session for the devices page.
+func (m *Manager) Peers() PeersResult {
+	m.mu.Lock()
+	cur := m.cur
+	m.mu.Unlock()
+
+	result := PeersResult{Entries: []PeerInfo{}}
+	if cur == nil {
+		return result
+	}
+	for _, p := range cur.Peers() {
+		result.Entries = append(result.Entries, PeerInfo{
+			Address:           p.Address,
+			State:             p.State,
+			Connected:         p.Connected,
+			RTTMillis:         p.RTTMillis,
+			Endpoint:          p.Endpoint,
+			LastActiveSeconds: p.LastActiveSeconds,
+		})
+	}
+	return result
+}
+
 func (m *Manager) emitState() {
 	m.emit(Event{Event: "state", Data: m.Status()})
 }

@@ -146,6 +146,30 @@ func (p *Peer) IsConnected() (int32, bool) {
 	return RTTLimit, false
 }
 
+// Snapshot copies the peer state for the control protocol.
+func (p *Peer) Snapshot() PeerInfo {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	info := PeerInfo{
+		Address: p.addr.String(),
+		State:   p.state.String(),
+	}
+	if !p.lastActive.IsZero() {
+		if seconds := int64(time.Since(p.lastActive).Seconds()); seconds > 0 {
+			info.LastActiveSeconds = seconds
+		}
+	}
+	if p.state == stateConnected {
+		info.Connected = true
+		info.RTTMillis = p.rtt
+	}
+	if p.real != nil {
+		info.Endpoint = p.real.String()
+	}
+	return info
+}
+
 // SetRTT updates the last measured round trip time.
 func (p *Peer) SetRTT(rtt int32) {
 	p.mu.Lock()

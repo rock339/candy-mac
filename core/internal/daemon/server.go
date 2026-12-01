@@ -203,6 +203,9 @@ func (s *Server) handle(c *clientConn, req Request) {
 	case "diagnose":
 		c.write(Response{ID: req.ID, OK: true, Result: s.manager.Diagnose()})
 
+	case "peers":
+		c.write(Response{ID: req.ID, OK: true, Result: s.manager.Peers()})
+
 	case "ping":
 		c.write(Response{ID: req.ID, OK: true})
 

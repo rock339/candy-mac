@@ -3,98 +3,177 @@ import SwiftUI
 struct OverviewView: View {
     @EnvironmentObject var model: AppModel
 
+    private let statColumns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                hero
-
-                HStack(spacing: 12) {
-                    StatTile(title: "下载", value: formatBytes(model.status.txBytes), detail: "隧道 → 本机")
-                    StatTile(title: "上传", value: formatBytes(model.status.rxBytes), detail: "本机 → 隧道")
-                    StatTile(title: "对端", value: "\(model.status.connected)/\(model.status.peers)", detail: "已连接 / 已知")
-                    StatTile(title: "系统路由", value: "\(model.routes.count)", detail: "服务端下发")
+                statusCard
+                LazyVGrid(columns: statColumns, spacing: 12) {
+                    StatTile(
+                        title: "上传",
+                        value: formatBytes(model.status.rxBytes),
+                        detail: "本机 → 隧道",
+                        icon: "arrow.up"
+                    )
+                    StatTile(
+                        title: "下载",
+                        value: formatBytes(model.status.txBytes),
+                        detail: "隧道 → 本机",
+                        icon: "arrow.down"
+                    )
+                    StatTile(
+                        title: "对端",
+                        value: "\(model.status.connected)/\(model.status.peers)",
+                        detail: model.status.relay ? "服务端中继" : "P2P 直连",
+                        icon: "network"
+                    )
+                    StatTile(
+                        title: "子网路由",
+                        value: "\(model.routes.count)",
+                        detail: "由服务端下发",
+                        icon: "arrow.triangle.branch"
+                    )
                 }
-
-                SectionCard(title: "当前会话") {
-                    VStack(spacing: 8) {
-                        row("配置", model.selectedProfile?.name ?? "—")
-                        row("服务器", model.selectedProfile?.websocket ?? "—")
-                        row("隧道地址", model.status.tunnelCidr.isEmpty ? "未分配" : model.status.tunnelCidr)
-                        row("接口", model.status.interfaceName.isEmpty ? "—" : model.status.interfaceName)
-                        row("转发模式", model.status.relay ? "服务端中继" : "P2P 直连")
-                        row("运行时长", uptimeText)
-                    }
-                }
-
-                if !model.routes.isEmpty {
-                    SectionCard(title: "已下发的路由") {
-                        VStack(spacing: 6) {
-                            ForEach(model.routes) { route in
-                                HStack {
-                                    Text(route.cidr).monospaced()
-                                    Spacer()
-                                    Text("via \(route.next)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if !model.helperOnline {
-                    SectionCard(title: "辅助程序") {
-                        Text("辅助程序未运行，当前只能查看界面。安装后才能连接 cacao 服务端。")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Button("安装辅助程序") { model.installHelper() }
-                            .disabled(model.busy)
-                    }
+                    helperCard
                 }
+                detailsCard
             }
-            .padding(20)
+            .padding(24)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var hero: some View {
+    private var statusCard: some View {
         HStack(alignment: .center, spacing: 16) {
-            Image(systemName: model.status.iconName)
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(model.status.stateColor)
-                .frame(width: 56)
+            ZStack {
+                Circle()
+                    .fill(model.status.stateColor.opacity(0.14))
+                    .frame(width: 56, height: 56)
+                Image(systemName: model.status.iconName)
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(model.status.stateColor)
+            }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.status.stateLabel)
-                    .font(.system(size: 24, weight: .semibold, design: .rounded))
-                Text(heroDetail)
+                HStack(spacing: 8) {
+                    Text(model.status.stateLabel)
+                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    if model.isBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+                Text(statusDetail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
             }
 
-            Spacer()
+            Spacer(minLength: 12)
 
-            Button(action: { model.toggleConnection() }) {
-                Label(model.isOnline || model.isBusy ? "断开" : "连接", systemImage: "power")
-                    .frame(minWidth: 88)
-            }
-            .controlSize(.large)
-            .buttonStyle(.borderedProminent)
-            .tint(model.isOnline ? .red : .accentColor)
-            .disabled(model.busy || !model.helperOnline)
+            Toggle("", isOn: connectionBinding)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.large)
+                .tint(.green)
+                .disabled(model.busy || !model.helperOnline)
+                .help(model.status.isActive ? "断开连接" : "连接")
         }
         .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(Color.primary.opacity(0.06))
+        )
     }
 
-    private var heroDetail: String {
-        if model.status.state == "online" {
+    private var detailsCard: some View {
+        SectionCard(title: "连接详情", subtitle: "当前会话使用的配置与网络参数") {
+            VStack(spacing: 10) {
+                InfoRow(title: "配置", value: model.selectedProfile?.name ?? "—")
+                addressRow
+                InfoRow(title: "接口", value: model.status.interfaceName.isEmpty ? "—" : model.status.interfaceName, mono: true)
+                InfoRow(title: "服务器", value: model.selectedProfile?.websocket ?? "—", mono: true)
+                InfoRow(title: "转发模式", value: model.status.relay ? "服务端中继" : "P2P 直连")
+                InfoRow(title: "运行时长", value: uptimeText)
+            }
+        }
+    }
+
+    private var addressRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("隧道地址")
+                .foregroundStyle(.secondary)
+                .frame(width: 84, alignment: .leading)
+            Text(model.status.tunnelCidr.isEmpty ? "未分配" : model.status.tunnelCidr)
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+            if !model.status.tunnelCidr.isEmpty {
+                Button {
+                    model.copy(model.status.tunnelCidr)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .help("复制隧道地址")
+            }
+        }
+    }
+
+    private var helperCard: some View {
+        SectionCard(
+            title: "辅助程序未运行",
+            subtitle: "创建 utun 与写入路由需要一次管理员授权"
+        ) {
+            Text(model.helperInstalled
+                 ? "辅助程序已安装，但没有响应。可以尝试重启服务。"
+                 : "首次使用需要安装一次辅助程序，之后由系统服务常驻。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                if model.helperInstalled {
+                    Button("重启辅助程序") { model.restartHelper() }
+                        .disabled(model.busy)
+                }
+                Button(model.helperInstalled ? "重新安装" : "安装辅助程序") {
+                    model.installHelper()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.busy)
+            }
+        }
+    }
+
+    private var statusDetail: String {
+        if model.status.isActive {
+            if !model.status.detail.isEmpty {
+                return model.status.detail
+            }
             return model.status.tunnelCidr
         }
-        if !model.status.detail.isEmpty {
-            return model.status.detail
+        if !model.helperOnline {
+            return "辅助程序未运行，无法建立隧道"
         }
-        return model.helperOnline ? "点击连接开始组网" : "辅助程序未运行"
+        return "打开开关即可加入虚拟网络"
+    }
+
+    private var connectionBinding: Binding<Bool> {
+        Binding(
+            get: { model.status.isActive },
+            set: { enabled in
+                if enabled {
+                    model.connect()
+                } else {
+                    model.disconnect()
+                }
+            }
+        )
     }
 
     private var uptimeText: String {
@@ -103,16 +182,5 @@ struct OverviewView: View {
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes) 分钟" }
         return "\(minutes / 60) 小时 \(minutes % 60) 分钟"
-    }
-
-    private func row(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .foregroundStyle(.secondary)
-                .frame(width: 88, alignment: .leading)
-            Text(value)
-                .textSelection(.enabled)
-            Spacer()
-        }
     }
 }

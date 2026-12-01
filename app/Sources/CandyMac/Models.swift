@@ -38,6 +38,26 @@ struct DaemonStatus: Codable, Equatable {
 
     var isOnline: Bool { state == "online" }
     var isBusy: Bool { state == "connecting" || state == "reconnecting" || state == "stopping" }
+    /// 开关应显示为打开的状态：在线或正在建立连接。
+    var isActive: Bool { state == "online" || state == "connecting" || state == "reconnecting" }
+}
+
+/// 守护进程返回的对端快照，字段与 daemon.PeerInfo 对应。
+struct DaemonPeer: Codable, Equatable, Identifiable {
+    var address: String
+    var state: String
+    var connected: Bool
+    var rttMillis: Int32
+    var endpoint: String
+    var lastActiveSeconds: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case address, state, connected, endpoint
+        case rttMillis = "rtt_ms"
+        case lastActiveSeconds = "last_active_seconds"
+    }
+
+    var id: String { address }
 }
 
 struct DaemonRoute: Codable, Equatable, Identifiable {
@@ -140,4 +160,8 @@ struct ConnectParams: Encodable {
 
 struct LogsResult: Decodable {
     var entries: [LogEntry]
+}
+
+struct PeersResult: Decodable {
+    var entries: [DaemonPeer]
 }
