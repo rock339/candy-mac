@@ -5,17 +5,17 @@
 macOS 上的 candy 组网客户端。协议核心复用 [candy-go](https://github.com/rock339/candy-go) 0.2.1，
 隧道由 root 守护进程创建 utun，界面是菜单栏 App。
 
-> 当前状态：P0–P4 代码已完成，**尚未做任何实机/模拟器运行验证**（只做了 Go 与 Swift 的编译校验）。
-> 方案与取舍见 [docs/PLAN.md](docs/PLAN.md)。
+> 当前状态：P0–P4 已完成，utun、路由与跨设备连通已在 macOS 实机验证；
+> 界面按桌面端信息架构重做，性能与细节持续打磨。方案与取舍见 [docs/PLAN.md](docs/PLAN.md)。
 
 ## 特性
 
 - 与 candy-go / cacao 互通：WebSocket 认证、VMAC、DHCP 地址下发、STUN/UDP 打洞、
   AES-256-GCM、MULTI/JOIN 中继、服务端系统路由下发。
 - 只承载虚拟网段，不接管默认路由、不改 DNS，可与其它 VPN/代理共存。
-- 菜单栏常驻 + 主窗口三页（连接 / 配置 / 诊断）+ 设置窗口。
+- 菜单栏常驻 + 主窗口四页（本机 / 设备 / 配置 / 日志）+ 设置窗口。
 - 多套配置，密码存登录钥匙串；开机自动连接、登录时启动。
-- 诊断页提供实时日志、路由表、状态快照与一键复制。
+- 设备页展示对端状态、延迟与端点；日志页提供实时日志、状态快照与一键复制。
 
 ## 架构
 
@@ -34,7 +34,7 @@ com.rock339.candy.helper（root，launchd）
    cacao 服务端
 ```
 
-控制接口只包含连接/断开/状态/日志/诊断/卸载六个命令，socket 侧还会校验调用方必须是
+控制接口只包含连接/断开/状态/对端/日志/诊断/卸载七个命令，socket 侧还会校验调用方必须是
 root 或当前控制台用户。
 
 ## 目录
@@ -123,6 +123,7 @@ Unix socket：`/var/run/com.rock339.candy.helper.sock`，逐行 JSON：
 | `status` | 状态机、隧道地址、接口、对端、流量、路由 |
 | `connect` / `disconnect` | 建立/停止会话，密码只存在内存 |
 | `logs.subscribe` / `logs.since` | 订阅或拉取日志 |
+| `peers` | 对端列表（地址、握手状态、RTT、UDP 端点） |
 | `diagnose` | 状态 + 打码后的配置 + 最近日志 |
 | `uninstall` | 停止服务并删除辅助程序 |
 
