@@ -1,0 +1,14 @@
+# 构建产物
+build/
+dist/
+*.pkg
+*.dmg
+
+# Swift
+app/.build/
+app/.swiftpm/
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# macOS
+.DS_Store
