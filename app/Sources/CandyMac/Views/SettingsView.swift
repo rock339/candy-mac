@@ -24,8 +24,9 @@ struct SettingsView: View {
                 HStack {
                     Text("状态")
                     Spacer()
-                    Text(model.helperOnline ? "运行中" : (model.helperInstalled ? "已安装，未运行" : "未安装"))
-                        .foregroundStyle(model.helperOnline ? .green : .secondary)
+                    Text(model.helperRunning ? "运行中"
+                         : (model.helperInstalled ? "已安装，未运行" : "未安装"))
+                        .foregroundStyle(model.helperRunning ? .green : .secondary)
                 }
                 Text("/Library/PrivilegedHelperTools/\(HelperInstaller.label)")
                     .font(.caption)

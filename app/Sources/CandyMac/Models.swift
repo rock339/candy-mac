@@ -66,6 +66,8 @@ struct CandyProfile: Identifiable, Codable, Equatable {
     var network: String = ""
     var tun: String = ""
     var stun: String = ""
+    var localhost: String = ""
+    var port: Int = 0
     var discovery: Int = 0
     var routeCost: Int = 0
     var connections: Int = 1
@@ -95,6 +97,8 @@ struct DaemonProfile: Encodable {
     var password: String
     var tun: String
     var stun: String
+    var localhost: String
+    var port: Int
     var discovery: Int
     var routeCost: Int
     var connections: Int
@@ -104,7 +108,7 @@ struct DaemonProfile: Encodable {
     var debug: Bool
 
     enum CodingKeys: String, CodingKey {
-        case name, websocket, password, tun, stun
+        case name, websocket, password, tun, stun, localhost, port
         case discovery
         case routeCost = "route_cost"
         case connections, mtu, insecure
@@ -118,6 +122,8 @@ struct DaemonProfile: Encodable {
         self.password = password
         tun = profile.tun
         stun = profile.stun
+        localhost = profile.localhost
+        port = profile.port
         discovery = profile.discovery
         routeCost = profile.routeCost
         connections = profile.connections

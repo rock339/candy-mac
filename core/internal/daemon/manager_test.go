@@ -49,8 +49,7 @@ func TestRouteSignature(t *testing.T) {
 	}
 }
 
-func TestPhysicalInterfaceFilter(t *testing.T) {
-	physical := []string{"en0", "en5", "eno1"}
+func TestPhysicalInterfaceFilter(t *testing.T) {	physical := []string{"en0", "en5", "eno1"}
 	virtual := []string{
 		"utun4", "lo0", "gif0", "stf0", "awdl0", "llw0",
 		"anpi0", "bridge0", "ap1", "ppp0", "ipsec0",
@@ -65,5 +64,17 @@ func TestPhysicalInterfaceFilter(t *testing.T) {
 		if isPhysicalInterface(name) {
 			t.Errorf("%s should be filtered out", name)
 		}
+	}
+}
+
+func TestAllowedCredAllowsAdminGroup(t *testing.T) {
+	if !allowedCred(peerCred{uid: 0}) {
+		t.Fatal("root must be allowed")
+	}
+	if !allowedCred(peerCred{uid: 501, gid: adminGID}) {
+		t.Fatal("admin primary group must be allowed")
+	}
+	if !allowedCred(peerCred{uid: 501, gid: 20, groups: []uint32{20, adminGID}}) {
+		t.Fatal("admin supplementary group must be allowed")
 	}
 }

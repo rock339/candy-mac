@@ -20,8 +20,51 @@ enum HelperInstaller {
     static let plistPath = "/Library/LaunchDaemons/\(label).plist"
     static let socketPath = "/var/run/\(label).sock"
 
+    /// 二进制与 launchd plist 同时存在才算已安装，避免半安装状态被误判。
     static var isInstalled: Bool {
         FileManager.default.fileExists(atPath: helperPath)
+            && FileManager.default.fileExists(atPath: plistPath)
+    }
+
+    static var socketExists: Bool {
+        FileManager.default.fileExists(atPath: socketPath)
+    }
+
+    private static var cachedRunning: (value: Bool, at: Date)?
+
+    /// 运行状态优先看控制 socket，其次询问 launchd。
+    static func isRunning() -> Bool {
+        if socketExists {
+            return true
+        }
+        if let cached = cachedRunning, Date().timeIntervalSince(cached.at) < 3 {
+            return cached.value
+        }
+        let running = launchdJobRunning()
+        cachedRunning = (running, Date())
+        return running
+    }
+
+    private static func launchdJobRunning() -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["print", "system/\(label)"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        // 先读后等，避免输出超过管道缓冲时互相阻塞。
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        return text.contains("state = running")
     }
 
     private static var bundledHelper: URL? {

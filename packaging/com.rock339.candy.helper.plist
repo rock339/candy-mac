@@ -8,9 +8,10 @@
 	<array>
 		<string>/Library/PrivilegedHelperTools/com.rock339.candy.helper</string>
 	</array>
-	<!-- 空闲时不连接任何服务；连接由 App 通过控制 socket 触发。 -->
+	<!-- 空闲时不连接任何服务；连接由 App 通过控制 socket 触发。
+	     RunAtLoad 必须为 true：KeepAlive 只保证“保持运行”，不保证首次加载即启动。 -->
 	<key>RunAtLoad</key>
-	<false/>
+	<true/>
 	<key>KeepAlive</key>
 	<true/>
 	<key>ProcessType</key>

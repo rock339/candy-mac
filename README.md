@@ -131,7 +131,7 @@ Unix socket：`/var/run/com.rock339.candy.helper.sock`，逐行 JSON：
 - 未签名、未公证；正式分发前需要 Developer ID 与 `notarytool`。
 - 不做全流量代理、不改 DNS，只处理 candy 虚拟网段；IPv4 only。
 - 单会话：一台机器同时只有一条活动隧道。
-- 守护进程只允许 root 或当前控制台用户连接；多用户快速切换时以 `/dev/console` 属主为准。
+- 守护进程只允许 root、当前控制台用户或 admin 组成员连接；多用户快速切换时以 `/dev/console` 属主为准。
 - 未做运行验证：utun、路由、打洞、休眠唤醒等需要在一台真实 Mac 上按上面的排障步骤复核。
 
 ## 许可证

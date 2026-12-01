@@ -7,7 +7,14 @@ struct ProfilesView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $model.selectedProfileID) {
+            List(selection: Binding(
+                get: { model.selectedProfileID },
+                set: { value in
+                    if let value {
+                        model.selectProfile(value)
+                    }
+                }
+            )) {
                 ForEach(model.profiles) { profile in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(profile.name)
@@ -88,10 +95,12 @@ struct ProfilesView: View {
                         numberField("WebSocket 连接数", bindingInt(\.connections))
                     }
                     field("STUN 地址（可选）", binding(\.stun), placeholder: "stun://stun.example.com")
+                    field("本机 IPv4（可选）", binding(\.localhost), placeholder: "留空自动探测")
                     HStack(spacing: 12) {
+                        numberField("UDP 端口（0=自动）", bindingInt(\.port))
                         numberField("发现间隔（秒）", bindingInt(\.discovery))
-                        numberField("中继开销", bindingInt(\.routeCost))
                     }
+                    numberField("中继开销", bindingInt(\.routeCost))
                 }
 
                 SectionCard(title: "安全") {
@@ -147,6 +156,18 @@ struct ProfilesView: View {
         }
         if profile.mtu < 576 || profile.mtu > 9000 {
             return "MTU 应在 576 到 9000 之间"
+        }
+        if !profile.localhost.isEmpty {
+            let parts = profile.localhost.split(separator: ".")
+            if parts.count != 4 || parts.contains(where: { part in
+                guard let value = Int(part) else { return true }
+                return value < 0 || value > 255
+            }) {
+                return "本机 IPv4 格式应为 192.168.1.20"
+            }
+        }
+        if profile.port < 0 || profile.port > 65535 {
+            return "UDP 端口应在 0 到 65535 之间"
         }
         if profile.connections < 1 || profile.connections > 8 {
             return "WebSocket 连接数应在 1 到 8 之间"

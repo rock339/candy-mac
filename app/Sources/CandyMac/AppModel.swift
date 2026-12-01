@@ -7,6 +7,7 @@ final class AppModel: ObservableObject {
     @Published var status: DaemonStatus = .idle
     @Published var helperOnline = false
     @Published var helperInstalled = HelperInstaller.isInstalled
+    @Published var helperRunning = false
     @Published var profiles: [CandyProfile] = []
     @Published var selectedProfileID: UUID?
     @Published var logs: [LogEntry] = []
@@ -30,7 +31,14 @@ final class AppModel: ObservableObject {
         if profiles.isEmpty {
             profiles = [CandyProfile()]
         }
-        selectedProfileID = profiles.first?.id
+        // 记住上次使用的配置，开机自动连接才不会连错。
+        let saved = UserDefaults.standard.string(forKey: "selectedProfileID")
+            .flatMap(UUID.init(uuidString:))
+        if let saved, profiles.contains(where: { $0.id == saved }) {
+            selectedProfileID = saved
+        } else {
+            selectedProfileID = profiles.first?.id
+        }
         refreshLoginItem()
         AppModel.current = self
 
@@ -40,6 +48,7 @@ final class AppModel: ObservableObject {
         client.onClose = { [weak self] in
             guard let self else { return }
             self.helperOnline = false
+            self.helperRunning = false
             self.status = .idle
         }
         startRetryLoop()
@@ -67,8 +76,10 @@ final class AppModel: ObservableObject {
     private func tick() {
         helperInstalled = HelperInstaller.isInstalled
         if helperOnline {
+            helperRunning = true
             refreshStatus()
         } else {
+            helperRunning = HelperInstaller.isRunning()
             connectHelper()
         }
     }
@@ -78,6 +89,7 @@ final class AppModel: ObservableObject {
         do {
             try client.connect(path: HelperInstaller.socketPath)
             helperOnline = true
+            helperRunning = true
             errorMessage = nil
             refreshStatus()
             subscribeLogs()
@@ -156,6 +168,7 @@ final class AppModel: ObservableObject {
             showInstallSheet = true
             return
         }
+        rememberSelection()
         let password = Keychain.password(for: profile.id)
         guard let params = try? JSONEncoder().encode(
             ConnectParams(profile: DaemonProfile(profile: profile, password: password))
@@ -209,12 +222,14 @@ final class AppModel: ObservableObject {
 
     func selectProfile(_ id: UUID) {
         selectedProfileID = id
+        rememberSelection()
     }
 
     func addProfile() {
         let profile = CandyProfile(name: "配置 \(profiles.count + 1)")
         profiles.append(profile)
         selectedProfileID = profile.id
+        rememberSelection()
         saveProfiles()
     }
 
@@ -231,7 +246,12 @@ final class AppModel: ObservableObject {
         if selectedProfileID == id {
             selectedProfileID = profiles.first?.id
         }
+        rememberSelection()
         saveProfiles()
+    }
+
+    private func rememberSelection() {
+        UserDefaults.standard.set(selectedProfileID?.uuidString, forKey: "selectedProfileID")
     }
 
     private func saveProfiles() {
@@ -289,6 +309,7 @@ final class AppModel: ObservableObject {
                     case .success:
                         self.helperOnline = false
                         self.helperInstalled = false
+                        self.helperRunning = false
                         self.status = .idle
                         self.errorMessage = nil
                     case .failure(let error):

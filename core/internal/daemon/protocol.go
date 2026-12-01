@@ -32,6 +32,8 @@ type Profile struct {
 	Password    string `json:"password"`
 	Tun         string `json:"tun"`
 	Stun        string `json:"stun"`
+	Localhost   string `json:"localhost"`
+	Port        int    `json:"port"`
 	Discovery   int    `json:"discovery"`
 	RouteCost   int    `json:"route_cost"`
 	Connections int    `json:"connections"`

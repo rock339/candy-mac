@@ -133,14 +133,14 @@ func (s *Server) Broadcast(event Event) {
 }
 
 func (s *Server) serve(conn *net.UnixConn) {
-	uid, err := peerUID(conn)
+	cred, err := peerCredentials(conn)
 	if err != nil {
 		utils.Warnf("reject control connection: cannot read peer credentials: %v", err)
 		_ = conn.Close()
 		return
 	}
-	if !allowedUID(uid) {
-		utils.Warnf("reject control connection from uid %d", uid)
+	if !allowedCred(cred) {
+		utils.Warnf("reject control connection from uid=%d gid=%d groups=%v", cred.uid, cred.gid, cred.groups)
 		_ = conn.Close()
 		return
 	}
@@ -250,38 +250,68 @@ func (c *clientConn) fail(id int64, msg string) {
 	c.write(Response{ID: id, OK: false, Error: msg})
 }
 
-// peerUID returns the effective uid of the process on the other end.
-func peerUID(conn *net.UnixConn) (uint32, error) {
+// peerCred is the subset of xucred needed to authorize a control client.
+type peerCred struct {
+	uid    uint32
+	gid    uint32
+	groups []uint32
+}
+
+// peerCredentials returns the effective uid/gid and supplementary groups of
+// the process on the other end.
+func peerCredentials(conn *net.UnixConn) (peerCred, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return 0, err
+		return peerCred{}, err
 	}
-	var uid uint32
+	var cred peerCred
 	var credErr error
 	if err := raw.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+		xucred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
 		if err != nil {
 			credErr = err
 			return
 		}
-		uid = cred.Uid
+		cred.uid = xucred.Uid
+		// Xucred has no gid field on darwin; the first supplementary group is
+		// the primary group in practice.
+		count := int(xucred.Ngroups)
+		if count < 0 {
+			count = 0
+		}
+		if count > len(xucred.Groups) {
+			count = len(xucred.Groups)
+		}
+		if count > 0 {
+			cred.groups = append(cred.groups, xucred.Groups[:count]...)
+			cred.gid = cred.groups[0]
+		}
 	}); err != nil {
-		return 0, err
+		return peerCred{}, err
 	}
-	return uid, credErr
+	return cred, credErr
 }
 
-// allowedUID permits root and the user currently owning the console.
-func allowedUID(uid uint32) bool {
-	if uid == 0 {
+// adminGID is the macOS admin group. Allowing it keeps the helper usable when
+// /dev/console is owned by root (SSH sessions, fast user switching).
+const adminGID uint32 = 80
+
+// allowedCred permits root, the console user, and members of the admin group.
+func allowedCred(cred peerCred) bool {
+	if cred.uid == 0 || cred.gid == adminGID {
 		return true
+	}
+	for _, gid := range cred.groups {
+		if gid == adminGID {
+			return true
+		}
 	}
 	console, err := consoleUID()
 	if err != nil {
 		utils.Warnf("cannot determine console user: %v", err)
 		return false
 	}
-	return uid == console
+	return cred.uid == console
 }
 
 func consoleUID() (uint32, error) {

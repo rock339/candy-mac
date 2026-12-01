@@ -117,6 +117,17 @@ func (m *Manager) Connect(p Profile) error {
 		p.Connections = 8
 	}
 	p.Name = strings.TrimSpace(p.Name)
+	p.Localhost = strings.TrimSpace(p.Localhost)
+	p.Stun = strings.TrimSpace(p.Stun)
+	if p.Localhost != "" {
+		ip := net.ParseIP(p.Localhost)
+		if ip == nil || ip.To4() == nil {
+			return fmt.Errorf("本机 IPv4 地址无效: %s", p.Localhost)
+		}
+	}
+	if p.Port < 0 || p.Port > 65535 {
+		return fmt.Errorf("UDP 端口必须在 0 到 65535 之间")
+	}
 
 	m.mu.Lock()
 	if m.state != StateIdle {
@@ -345,7 +356,9 @@ func (m *Manager) buildConfig() (config.Config, error) {
 		Debug:       p.Debug,
 		Name:        p.Name,
 		Tun:         strings.TrimSpace(p.Tun),
-		Stun:        strings.TrimSpace(p.Stun),
+		Stun:        p.Stun,
+		Localhost:   p.Localhost,
+		Port:        p.Port,
 		Discovery:   p.Discovery,
 		RouteCost:   p.RouteCost,
 		MTU:         p.MTU,
